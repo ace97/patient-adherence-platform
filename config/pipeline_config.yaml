@@ -1,0 +1,42 @@
+# Pipeline configuration. Loaded by notebooks via dbutils.widgets or
+# read directly when running locally. Override per-environment.
+
+dev:
+  catalog: <YOUR_DEV_CATALOG_NAME>
+  kafka:
+    bootstrap_servers: kafka:29092
+    security_protocol: PLAINTEXT
+  storage:
+    account: <YOUR_DEV_STORAGE_ACCOUNT>
+    bronze_container: bronze
+    silver_container: silver
+    gold_container: gold
+  scoring:
+    pdc_window_days: 90
+    adherence_threshold: 0.80
+    at_risk_threshold: 0.60
+  streaming:
+    trigger_mode: availableNow
+    max_offsets_per_trigger: 50000
+    watermark: "15 minutes"
+
+prod:
+  catalog: adherence_prod
+  kafka:
+    bootstrap_servers: adherence-prod.servicebus.windows.net:9093
+    security_protocol: SASL_SSL
+    sasl_mechanism: PLAIN
+  storage:
+    account: adherenceprod
+    bronze_container: bronze
+    silver_container: silver
+    gold_container: gold
+  scoring:
+    pdc_window_days: 90
+    adherence_threshold: 0.80
+    at_risk_threshold: 0.60
+  streaming:
+    trigger_mode: continuous
+    processing_time: "30 seconds"
+    max_offsets_per_trigger: 100000
+    watermark: "15 minutes"

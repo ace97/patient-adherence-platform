@@ -1,0 +1,139 @@
+bundle:
+  name: patient-adherence
+
+# ---------------------------------------------------------------------------
+# Targets
+# After "terraform apply" outputs the workspace URL, set it as an env var:
+#   $env:DATABRICKS_HOST = "https://adb-<id>.azuredatabricks.net"
+#   $env:DATABRICKS_TOKEN = "<your-pat>"
+# Then run: databricks bundle deploy --target dev
+# ---------------------------------------------------------------------------
+
+targets:
+  dev:
+    mode: development
+    default: true
+    # workspace.host is NOT set here — interpolation is unsupported for auth fields.
+    # Set DATABRICKS_HOST and DATABRICKS_TOKEN as env vars before deploying:
+    #   $env:DATABRICKS_HOST = terraform output -raw databricks_workspace_url
+    #   $env:DATABRICKS_TOKEN = "<your-PAT>"
+
+    resources:
+      jobs:
+        patient_adherence_pipeline:
+          job_clusters:
+            - job_cluster_key: main
+              new_cluster:
+                spark_conf:
+                  spark.hadoop.fs.azure.account.key.<YOUR_DEV_STORAGE_ACCOUNT>.dfs.core.windows.net: "{{secrets/adherence-dev/storage-account-key}}"
+
+          tasks:
+            - task_key: seed_dim_tables
+              notebook_task:
+                notebook_path: notebooks/utils/seed_dim_tables.py
+                base_parameters:
+                  env: "dev"
+                  catalog: "<YOUR_DEV_CATALOG_NAME>"
+
+            - task_key: bronze_pharmacy_refills
+              notebook_task:
+                notebook_path: notebooks/bronze/01_pharmacy_refills_streaming.py
+                base_parameters:
+                  env: "dev"
+                  catalog: "<YOUR_DEV_CATALOG_NAME>"
+                  kafka_bootstrap: "<YOUR_EVENTHUB_NAMESPACE>.servicebus.windows.net:9093"
+                  trigger_mode: "availableNow"
+
+  prod:
+    mode: production
+    # Set DATABRICKS_HOST and DATABRICKS_TOKEN before deploying to prod.
+
+    resources:
+      jobs:
+        patient_adherence_pipeline:
+          tasks:
+            - task_key: bronze_pharmacy_refills
+              notebook_task:
+                notebook_path: notebooks/bronze/01_pharmacy_refills_streaming.py
+                base_parameters:
+                  env: "prod"
+                  catalog: "adherence_prod"
+                  kafka_bootstrap: "<YOUR_PROD_EVENTHUB_NAMESPACE>.servicebus.windows.net:9093"
+                  trigger_mode: "continuous"
+
+# ---------------------------------------------------------------------------
+# Shared job definition (overridden per-target above)
+# ---------------------------------------------------------------------------
+
+resources:
+  jobs:
+    patient_adherence_pipeline:
+      name: "patient-adherence-pipeline"
+
+      # Job cluster: spins up for the run then terminates — no idle cost.
+      # DBR 13.3 LTS = Spark 3.4 + Python 3.10, the minimum for Delta streaming.
+      job_clusters:
+        - job_cluster_key: main
+          new_cluster:
+            spark_version: "13.3.x-scala2.12"
+            node_type_id: "Standard_DS3_v2"
+            num_workers: 2
+            spark_conf:
+              spark.databricks.delta.preview.enabled: "true"
+              spark.sql.extensions: "io.delta.sql.DeltaSparkSessionExtension"
+
+        - job_cluster_key: ml
+          new_cluster:
+            spark_version: "13.3.x-cpu-ml-scala2.12"
+            node_type_id: "Standard_DS3_v2"
+            num_workers: 2
+            spark_conf:
+              spark.databricks.delta.preview.enabled: "true"
+              spark.sql.extensions: "io.delta.sql.DeltaSparkSessionExtension"
+
+      tasks:
+        # Dev-only: create dim tables if ADF hasn't run yet (no-op in prod when tables exist)
+        - task_key: seed_dim_tables
+          job_cluster_key: main
+          notebook_task:
+            notebook_path: notebooks/utils/seed_dim_tables.py
+
+        # Bronze: land raw Kafka events into append-only Delta tables
+        - task_key: bronze_pharmacy_refills
+          job_cluster_key: main
+          notebook_task:
+            notebook_path: notebooks/bronze/01_pharmacy_refills_streaming.py
+
+        # Silver: dedup, watermark, quality checks, dimension joins
+        - task_key: silver_fact_refills
+          depends_on:
+            - task_key: seed_dim_tables
+            - task_key: bronze_pharmacy_refills
+          job_cluster_key: main
+          notebook_task:
+            notebook_path: notebooks/silver/02_fact_refills.py
+            base_parameters:
+              env: "dev"
+              catalog: "<YOUR_DEV_CATALOG_NAME>"
+
+        # Gold: 90-day rolling PDC scores + risk segmentation
+        - task_key: gold_adherence_scores
+          depends_on:
+            - task_key: silver_fact_refills
+          job_cluster_key: main
+          notebook_task:
+            notebook_path: notebooks/gold/03_patient_adherence_scores.py
+            base_parameters:
+              env: "dev"
+              catalog: "<YOUR_DEV_CATALOG_NAME>"
+
+        # ML: train logistic regression risk model, register to Unity Catalog
+        - task_key: ml_train_risk_model
+          depends_on:
+            - task_key: gold_adherence_scores
+          job_cluster_key: ml
+          notebook_task:
+            notebook_path: notebooks/ml/04_train_adherence_risk_model.py
+            base_parameters:
+              env: "dev"
+              catalog: "<YOUR_DEV_CATALOG_NAME>"

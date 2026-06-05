@@ -1,0 +1,24 @@
+# Development + testing dependencies for the Patient Adherence Platform.
+# Install with: pip install -r requirements-dev.txt
+
+# --- Testing ---
+pytest>=8.0.0
+pytest-cov>=5.0.0
+
+# --- PySpark (local Spark for unit tests, no Databricks needed) ---
+pyspark>=3.5.0
+delta-spark>=3.1.0
+
+# --- Linting / type-checking (mirrors CI) ---
+ruff>=0.4.0
+mypy>=1.9.0
+
+# --- Type stubs ---
+types-PyYAML>=6.0.0
+
+# --- Config loading ---
+PyYAML>=6.0.0
+
+# --- Data generator deps (so CI can install everything in one shot) ---
+kafka-python>=2.0.2
+Faker>=24.0.0

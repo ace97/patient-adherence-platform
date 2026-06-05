@@ -1,0 +1,88 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # -----------------------------------------------------------------------
+  # 1. Lint + unit-test the Python codebase
+  # -----------------------------------------------------------------------
+  test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install -r data_generator/requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Type check (mypy)
+        run: mypy src data_generator
+
+      - name: Unit tests (pytest)
+        run: pytest tests/unit --cov=src --cov-report=xml
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage.xml
+
+  # -----------------------------------------------------------------------
+  # 2. Validate Terraform
+  # -----------------------------------------------------------------------
+  terraform:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        env: [dev, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.0
+      - name: terraform fmt
+        run: terraform fmt -check -recursive infrastructure/terraform
+      - name: terraform validate (${{ matrix.env }})
+        working-directory: infrastructure/terraform/environments/${{ matrix.env }}
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+  # -----------------------------------------------------------------------
+  # 3. Deploy notebooks + jobs to Databricks (only on push to main)
+  # -----------------------------------------------------------------------
+  deploy-databricks:
+    name: Deploy to Databricks
+    needs: [test, terraform]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: databricks/setup-cli@main
+
+      - name: Deploy bundle
+        env:
+          DATABRICKS_HOST:  ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          databricks bundle deploy --target prod
+          databricks bundle run patient_adherence_pipeline --target prod
